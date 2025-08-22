@@ -1,0 +1,403 @@
+<!DOCTYPE html>
+<html lang="pt-br">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Flappy Quadrado</title>
+  <style>
+    :root {
+      --bg: #0f1226;
+      --fg: #e6e6f0;
+      --accent: #6ee7ff;
+      --accent2: #7cff8a;
+      --danger: #ff6b6b;
+    }
+    * { box-sizing: border-box; }
+    html, body { height: 100%; margin: 0; }
+    body {
+      background: radial-gradient(1200px 600px at 50% -200px, #1c1f4a 0%, var(--bg) 60%);
+      color: var(--fg);
+      font-family: ui-sans-serif, system-ui, -apple-system, Segoe UI, Roboto, "Helvetica Neue", Arial;
+      display: grid;
+      place-items: center;
+      overflow: hidden;
+    }
+    .wrap {
+      width: min(92vw, 520px);
+      aspect-ratio: 9/16;
+      position: relative;
+      border-radius: 24px;
+      box-shadow: 0 20px 60px rgba(0,0,0,.5), inset 0 0 0 1px rgba(255,255,255,.06);
+      background: linear-gradient(180deg, rgba(255,255,255,.05), rgba(255,255,255,.02));
+      overflow: hidden;
+    }
+    canvas { width: 100%; height: 100%; display: block; }
+    .hud { position: absolute; inset: 0; pointer-events: none; }
+    .score {
+      position: absolute; top: 10px; left: 12px;
+      background: rgba(0,0,0,.35);
+      padding: 6px 10px; border-radius: 12px;
+      font-weight: 700; font-variant-numeric: tabular-nums;
+    }
+    .best { position: absolute; top: 10px; right: 12px; opacity: .8; font-size: 12px; }
+    .btns { position: absolute; bottom: 12px; left: 50%; transform: translateX(-50%); display: flex; gap: 8px; }
+    .btn {
+      pointer-events: auto; border: none; cursor: pointer;
+      padding: 10px 14px; border-radius: 999px;
+      background: rgba(255,255,255,.1);
+      color: var(--fg); font-weight: 700; letter-spacing: .3px;
+      backdrop-filter: blur(6px);
+    }
+    .btn:hover { background: rgba(255,255,255,.16); }
+    .overlay {
+      position: absolute; inset: 0; display: grid; place-items: center;
+      background: linear-gradient(180deg, rgba(0,0,0,.5), rgba(0,0,0,.35));
+      pointer-events: auto;
+    }
+    .card {
+      text-align: center; padding: 18px 16px; max-width: 90%;
+      background: rgba(20,20,35,.85);
+      border: 1px solid rgba(255,255,255,.08);
+      border-radius: 20px; box-shadow: 0 10px 30px rgba(0,0,0,.5);
+    }
+    .title { font-size: 24px; font-weight: 900; margin-bottom: 6px; }
+    .subtitle { opacity: .85; font-size: 14px; margin-bottom: 14px; }
+    .row { display: flex; gap: 8px; justify-content: center; flex-wrap: wrap; }
+    .pill { background: rgba(255,255,255,.08); padding: 6px 10px; border-radius: 999px; font-size: 12px; }
+    .hidden { display: none; }
+  </style>
+</head>
+<body>
+  <div class="wrap" id="wrap" tabindex="0">
+    <canvas id="game" aria-label="Flappy Quadrado"></canvas>
+    <div class="hud">
+      <div class="score" id="score">0</div>
+      <div class="best" id="best">Recorde: 0</div>
+      <div class="btns">
+        <button class="btn" id="btnJump" title="Pular (Espaço / Clique)">PULAR ⭡</button>
+        <button class="btn" id="btnPause" title="Pausar (P)">PAUSAR ⏸</button>
+        <button class="btn" id="btnReset" title="Reiniciar (R)">REINICIAR ↻</button>
+      </div>
+    </div>
+
+    <div class="overlay" id="overlayStart">
+      <div class="card">
+        <div class="title">Flappy Quadrado</div>
+        <div class="subtitle">Clica ou aperta <b>Espaço</b> pra subir. Desvia dos canos!
+        </div>
+        <div class="row">
+          <div class="pill">Espaço / Clique / Toque = pular</div>
+          <div class="pill">P = pausar</div>
+          <div class="pill">R = reiniciar</div>
+        </div>
+        <div style="margin-top:12px">
+          <button class="btn" id="btnStart">PARTIU ▶</button>
+        </div>
+      </div>
+    </div>
+
+    <div class="overlay hidden" id="overlayGameOver">
+      <div class="card">
+        <div class="title" style="color: var(--danger)">DEU RUIM! 💥</div>
+        <div class="subtitle">Pontuação: <b id="finalScore">0</b> • Recorde: <b id="finalBest">0</b></div>
+        <div class="row">
+          <button class="btn" id="btnAgain">JOGAR DE NOVO ↻</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    // ===== Util =====
+    const lerp = (a,b,t)=>a+(b-a)*t;
+    const clamp=(v,lo,hi)=>Math.max(lo, Math.min(hi, v));
+
+    // ===== Setup Canvas HiDPI =====
+    const wrap = document.getElementById('wrap');
+    const canvas = document.getElementById('game');
+    const ctx = canvas.getContext('2d');
+
+    let W=0,H=0, DPR=1;
+    function resize(){
+      const rect = wrap.getBoundingClientRect();
+      DPR = Math.min(2, window.devicePixelRatio || 1);
+      W = Math.floor(rect.width * DPR);
+      H = Math.floor(rect.height * DPR);
+      canvas.width = W; canvas.height = H;
+    }
+    new ResizeObserver(resize).observe(wrap);
+    resize();
+
+    // ===== Game State =====
+    const state = {
+      running: false,
+      paused: false,
+      started: false,
+      over: false,
+      score: 0,
+      best: Number(localStorage.getItem('flappy_best')||0),
+      t: 0
+    };
+
+    // ===== Player =====
+    const player = {
+      x: 0.28, // relative
+      y: 0.5,
+      vy: 0,
+      size: 0.035, // relative to min(W,H)
+    };
+
+    // ===== Pipes =====
+    const pipes = [];
+    let pipeTimer = 0;
+    const PIPE_GAP = 0.22; // relative H
+    const PIPE_W = 0.12; // relative W
+    const PIPE_SPAWN = 1.1; // seconds
+    const SCROLL_SPEED = 0.32; // units/s (relative W per second)
+
+    // ===== Input =====
+    function jump(){
+      if(!state.started){ startGame(); return; }
+      if(state.over) return;
+      if(state.paused) return;
+      player.vy = -0.52; // impulse
+      peep();
+    }
+    function togglePause(){
+      if(!state.started || state.over) return;
+      state.paused = !state.paused;
+      document.getElementById('btnPause').textContent = state.paused? 'RETOMAR ▶' : 'PAUSAR ⏸';
+    }
+    function resetGame(){
+      state.running = false; state.over=false; state.score=0; state.t=0; pipes.length=0; pipeTimer=0; player.vy=0; player.y=0.5;
+      overlayStart.classList.remove('hidden');
+      overlayGameOver.classList.add('hidden');
+      document.getElementById('score').textContent = '0';
+      document.getElementById('btnPause').textContent = 'PAUSAR ⏸';
+      state.started = false; state.paused=false;
+    }
+    function startGame(){
+      overlayStart.classList.add('hidden');
+      overlayGameOver.classList.add('hidden');
+      state.started = true; state.running = true; state.over = false; state.paused=false; state.score=0; pipes.length=0; state.t=0; pipeTimer=0; player.y=0.5; player.vy=0;
+    }
+
+    // ===== Sounds (WebAudio bip simples) =====
+    const audioCtx = new (window.AudioContext||window.webkitAudioContext)();
+    function beep(freq=700, dur=0.08){
+      try{
+        const o = audioCtx.createOscillator();
+        const g = audioCtx.createGain();
+        o.type = 'sine'; o.frequency.value = freq; o.connect(g); g.connect(audioCtx.destination);
+        g.gain.setValueAtTime(0.12, audioCtx.currentTime);
+        g.gain.exponentialRampToValueAtTime(0.0001, audioCtx.currentTime + dur);
+        o.start(); o.stop(audioCtx.currentTime + dur);
+      }catch(e){}
+    }
+    const peep=()=>beep(900,0.06);
+    const ping=()=>beep(500,0.06);
+    const boom=()=>beep(120,0.25);
+
+    // ===== UI Refs =====
+    const scoreEl = document.getElementById('score');
+    const bestEl = document.getElementById('best');
+    const overlayStart = document.getElementById('overlayStart');
+    const overlayGameOver = document.getElementById('overlayGameOver');
+    const finalScore = document.getElementById('finalScore');
+    const finalBest = document.getElementById('finalBest');
+
+    bestEl.textContent = 'Recorde: ' + state.best;
+
+    // Buttons
+    document.getElementById('btnStart').addEventListener('click', startGame);
+    document.getElementById('btnAgain').addEventListener('click', startGame);
+    document.getElementById('btnJump').addEventListener('click', jump);
+    document.getElementById('btnPause').addEventListener('click', togglePause);
+    document.getElementById('btnReset').addEventListener('click', resetGame);
+
+    // Keyboard + Mouse/Touch
+    wrap.addEventListener('pointerdown', (e)=>{ if(e.button===0) jump(); });
+    window.addEventListener('keydown', (e)=>{
+      if(e.code==='Space'){ e.preventDefault(); jump(); }
+      else if(e.code==='KeyP') togglePause();
+      else if(e.code==='KeyR') resetGame();
+    });
+
+    // ===== Helpers: world units (0..1) -> pixels =====
+    function uX(x){ return x * W; }
+    function uY(y){ return y * H; }
+    function relSize(s){ return s * Math.min(W,H); }
+
+    // ===== Game Loop =====
+    let last = performance.now();
+    function loop(now){
+      const dt = clamp((now - last)/1000, 0, 0.04); // cap delta
+      last = now;
+
+      if(state.running && !state.paused){
+        update(dt);
+      }
+      draw();
+      requestAnimationFrame(loop);
+    }
+    requestAnimationFrame(loop);
+
+    function update(dt){
+      state.t += dt;
+
+      // gravity
+      player.vy += 1.2 * dt; // gravity
+      player.y += player.vy * dt;
+
+      // borders
+      if(player.y < 0){ player.y = 0; player.vy = 0; }
+
+      // spawn pipes
+      pipeTimer -= dt;
+      if(pipeTimer <= 0){
+        pipeTimer = PIPE_SPAWN;
+        const gapCenter = lerp(0.28, 0.72, Math.random());
+        pipes.push({ x: 1.2, gapY: gapCenter });
+      }
+
+      // move pipes & collision
+      for(let i=pipes.length-1;i>=0;i--){
+        const p = pipes[i];
+        p.x -= SCROLL_SPEED * dt;
+
+        // score when passed center of pipe
+        if(!p.passed && p.x + PIPE_W*0.5 < player.x){
+          p.passed = true; state.score++; scoreEl.textContent = state.score; ping();
+        }
+
+        // remove when off-screen
+        if(p.x + PIPE_W < -0.1){ pipes.splice(i,1); continue; }
+
+        // collision
+        const px = player.x, py = player.y, ps = player.size;
+        const inX = (px + ps*0.6) > p.x && (px - ps*0.6) < (p.x + PIPE_W);
+        const topBottomHit = py - ps < (p.gapY - PIPE_GAP/2) || py + ps > (p.gapY + PIPE_GAP/2);
+        if(inX && topBottomHit){
+          gameOver();
+          return;
+        }
+      }
+
+      // hit ground
+      if(player.y + player.size > 1){ gameOver(); return; }
+    }
+
+    function gameOver(){
+      state.over = true; state.running = false;
+      overlayGameOver.classList.remove('hidden');
+      finalScore.textContent = state.score;
+      if(state.score > state.best){ state.best = state.score; localStorage.setItem('flappy_best', String(state.best)); }
+      finalBest.textContent = state.best;
+      bestEl.textContent = 'Recorde: ' + state.best;
+      boom();
+    }
+
+    // ===== Drawing =====
+    function draw(){
+      // sky background
+      ctx.clearRect(0,0,W,H);
+      const grad = ctx.createLinearGradient(0,0,0,H);
+      grad.addColorStop(0, '#11143a');
+      grad.addColorStop(1, '#0b0e21');
+      ctx.fillStyle = grad; ctx.fillRect(0,0,W,H);
+
+      // stars
+      const nStars = 60;
+      ctx.globalAlpha = 0.35;
+      for(let i=0;i<nStars;i++){
+        const x = (i*123.45 % 1) * W + (state.t*12 + i*37)%W*0.0002;
+        const y = (i*91.73 % 1) * H;
+        ctx.fillStyle = '#a2e8ff';
+        ctx.fillRect(x, y, 1, 1);
+      }
+      ctx.globalAlpha = 1;
+
+      // ground
+      const groundH = uY(0.08);
+      ctx.fillStyle = '#18203f';
+      ctx.fillRect(0, H-groundH, W, groundH);
+
+      // pipes
+      for(const p of pipes){
+        const x = uX(p.x);
+        const w = uX(PIPE_W);
+        const gapTop = uY(p.gapY - PIPE_GAP/2);
+        const gapBot = uY(p.gapY + PIPE_GAP/2);
+
+        // body
+        ctx.fillStyle = '#39e58f';
+        ctx.fillRect(x, 0, w, gapTop);
+        ctx.fillRect(x, gapBot, w, H-gapBot);
+
+        // lip
+        ctx.fillStyle = '#2cc67a';
+        ctx.fillRect(x-4, gapTop - 12, w+8, 12);
+        ctx.fillRect(x-4, gapBot, w+8, 12);
+
+        // outline
+        ctx.strokeStyle = 'rgba(0,0,0,.25)'; ctx.lineWidth = 4;
+        ctx.strokeRect(x, 0, w, gapTop);
+        ctx.strokeRect(x, gapBot, w, H-gapBot);
+      }
+
+      // player (square with face)
+      const px = uX(player.x), py = uY(player.y), s = relSize(player.size);
+      ctx.save();
+      ctx.translate(px, py);
+      ctx.rotate(clamp(player.vy, -0.6, 0.4));
+      // body
+      const grd = ctx.createLinearGradient(-s,-s, s,s);
+      grd.addColorStop(0, '#6ee7ff');
+      grd.addColorStop(1, '#7cff8a');
+      ctx.fillStyle = grd;
+      ctx.strokeStyle = 'rgba(0,0,0,.35)'; ctx.lineWidth = 4;
+      roundRect(ctx, -s, -s, s*2, s*2, 10);
+      ctx.fill(); ctx.stroke();
+      // eyes
+      ctx.fillStyle = '#0c1226';
+      ctx.beginPath(); ctx.arc(-s*0.35, -s*0.2, s*0.12, 0, Math.PI*2); ctx.fill();
+      ctx.beginPath(); ctx.arc(s*0.35, -s*0.2, s*0.12, 0, Math.PI*2); ctx.fill();
+      // mouth
+      ctx.strokeStyle = '#0c1226'; ctx.lineWidth = 3;
+      ctx.beginPath(); ctx.arc(0, s*0.1, s*0.3, 0, Math.PI); ctx.stroke();
+      ctx.restore();
+
+      // UI flashes when paused or not started
+      if(state.paused){
+        drawCenterText('PAUSADO', 28);
+      } else if(!state.started){
+        drawCenterText('PRONTO?', 28);
+      }
+    }
+
+    function drawCenterText(text, size){
+      ctx.save();
+      ctx.globalAlpha = 0.5;
+      ctx.fillStyle = '#ffffff';
+      ctx.font = `bold ${Math.floor(relSize(0.05))}px system-ui, sans-serif`;
+      const metrics = ctx.measureText(text);
+      ctx.fillText(text, (W - metrics.width)/2, H*0.25);
+      ctx.restore();
+    }
+
+    function roundRect(ctx, x, y, w, h, r){
+      const rr = Math.min(r, w/2, h/2);
+      ctx.beginPath();
+      ctx.moveTo(x+rr, y);
+      ctx.arcTo(x+w, y, x+w, y+h, rr);
+      ctx.arcTo(x+w, y+h, x, y+h, rr);
+      ctx.arcTo(x, y+h, x, y, rr);
+      ctx.arcTo(x, y, x+w, y, rr);
+      ctx.closePath();
+    }
+
+    // Focus for keyboard
+    setTimeout(()=>wrap.focus(), 100);
+  </script>
+</body>
+</html>
